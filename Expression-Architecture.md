@@ -8,11 +8,12 @@ Key Mapbox GL concepts from pre-expression days:
 - “**Layout**” properties in the style spec are properties that are calculated at tile generation time, in the background. e.g.
     'text-font': ["DIN Office Pro", "Arial Unicode MS"]
 - “**Paint**” properties are calculated at render time, and can generally be updated much more quickly. Whether something is a paint or layout property often just depends on the implementation difficulty of calculating the property at run time. e.g.
-    'circle-radius': 20
+    `'circle-radius': 20`
 - There are monster hybrids, like `text-size`, which is a “layout” property but is also evaluated at render time.
 - “**Data-Driven Styling (DDS)**” This is the ability to generate layout and paint properties separately for each individual feature in a layer, based on (1) zoom and (2) feature properties.
 - “**Run-Time Styling**” The ability to change the style at run-time. Not directly relevant to expressions except that changes require re-evaluating expressions. Changes to paint properties can be made immediately, while changes to layout properties require re-parsing tiles.
 - “**Function**” This is the pre-expression syntax for DDS. “functions” exposed a fixed set of interpolation functions that could map input parameters to output parameters. Functions are still supported, but under the hood we simply convert them into equivalent general purpose “expressions”.  Example:
+```js
     'circle-radius': {
      property: 'population',
      stops: [
@@ -24,12 +25,13 @@ Key Mapbox GL concepts from pre-expression days:
      [{zoom: 16, value: 250}, 40]
      ]
     }
+```
 - “**Layer**” Know your “source layer” (this is a layer of data in a vector tile) from your “style layer” (this is a layer in the style sheet, you could also think of this as a “rendered” layer)
 - “**Filter**” A filter expresses rules for filtering features from a source layer to be included or excluded from a style layer. Before expressions, filters used their own mini-language in the style spec JSON. Pre-expression filters are now converted into expressions before being evaluated.
 - “**Interpolation**” We support linear, categorical, exponential, and cubic-bezier interpolation functions, both before and after expressions.
 - “**Constant**" vs. “**Zoom-Dependent**” vs. “**Property-Dependent**” vs. “**Zoom-and-Property-Dependent**” Every property falls into one of these categories, both before and after expressions. Typically different code pathways are used for each category, with the most complex/expensive code pathway for zoom-and-property-dependent paint properties. In expression terms, you will see the equivalent **isFeatureConstant** or **isZoomConstant**, and also **CameraExpression** (zoom) **SourceExpression** (property), and **CompositeExpression** (zoom-and-property).
 - “**Paint Property Binders**" These are a complex piece of ~~magic~~ logic that support rendering of property-dependent and zoom-and-property-dependent features within minimal render-time calculation. Hand-wavy, not-quite-accurate explanation: For each “bound” property (for example: `circle-radius`), and for each feature in the layer, there’s an entry recording the value for that feature evaluated at `tileZoom` and also evaluated at `tileZoom + 1`. At render time, an interpolation parameter is calculated based on the current zoom and the interpolation curve, and then passed to the shader.
-  - This approach **doesn’t change** with expressions, which explains this limitation from the docs: “… in layout or paint properties, `["zoom"]` may appear only as the input to an outer `[interpolate](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-interpolate)`or `[step](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-step)` expression, or such an expression within a `[let](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-let)` expression.”
+  - This approach **doesn’t change** with expressions, which explains this limitation from the [docs](https://docs.mapbox.com/mapbox-gl-js/style-spec/expressions/#camera-expressions): “… in layout or paint properties, `["zoom"]` may appear only as the input to an outer [`interpolate`](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-interpolate) or [`step`](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-step) expression, or such an expression within a [`let`](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-let) expression.”
   - For more detail, see `program_configuration.js`, specifically the `Binder` interface
 - “**Tokens**” e.g. `{name_en}`. The pre-expression way to refer to per-feature data in vector tiles. Before expressions, these could only be used in specialized contexts (like the `text-field` property). After expressions, tokens are automatically converted into “get” expressions, e.g. `[``"``get``"``,` `"``name_en``"``]`.
 
@@ -64,7 +66,7 @@ Most expressions don’t need any special parsing rules beyond knowing their ret
             (ctx, [b, e]) => Math.pow(b.evaluate(ctx), e.evaluate(ctx))
         ],
 
-This says `"``^``"`  is an expression that returns a number, and it expects as arguments two expressions that return numbers (they could be constant expressions). The evaluator evaluates both child expressions, and then applies `Math.pow` to the results. `ctx` is the “evaluation context” getting passed through — a child expression might use it to know the current zoom level, or to look up a feature property, etc.
+This says `"^"`  is an expression that returns a number, and it expects as arguments two expressions that return numbers (they could be constant expressions). The evaluator evaluates both child expressions, and then applies `Math.pow` to the results. `ctx` is the “evaluation context” getting passed through — a child expression might use it to know the current zoom level, or to look up a feature property, etc.
 
 **Types, Assertions, and Coercions**
 The expression language has parse time and run-time type checking, based on this set of types:
@@ -82,21 +84,21 @@ The expression language has parse time and run-time type checking, based on this
         CollatorTypeT |
         FormattedTypeT
 
-An **assertion** is a type of expression that allows you to give a return type to something that doesn’t have a type. So for instance `[``"``get``"``,` `"``feature_property``"``]` returns the generic `ValueType`, but if you want to pass it to an expression that requires a string argument, you can use an assertion: `[``"``string``"``, [``"``get``"``,` `"``feature_property``"``]]`. Assertions throw an evaluation-time error if the types don’t match during evaluation.
+An **assertion** is a type of expression that allows you to give a return type to something that doesn’t have a type. So for instance `["get", "feature_property"]` returns the generic `ValueType`, but if you want to pass it to an expression that requires a string argument, you can use an assertion: `["string", ["get", "feature_property"]]`. Assertions throw an evaluation-time error if the types don’t match during evaluation.
 
-A **coercion** is a type of expression that allows you to convert return types. You can provide fallbacks in case coercion fails. e.g. `[``"``to-number``"``, [``"``get``"``,` `"``feature_property``"``], 0]`.
+A **coercion** is a type of expression that allows you to convert return types. You can provide a fallback in case coercion fails. e.g. `["to-number", ["get", "feature_property"], 0]`.
 
-The initial implementation of the expression language erred on the side of requiring users to be explicit about types — for instance, `"``get``"` expressions very frequently had to be wrapped in assertions. In response to user feedbacks, we started building more “implicit” typing into the parsing engine. This is accomplished by automatically adding `Assertion` and `Coercion` expressions at parse time (they are called “annotations”). The basic rules are:
+The initial implementation of the expression language erred on the side of requiring users to be explicit about types — for instance, `"get"` expressions very frequently had to be wrapped in assertions. In response to user feedback, we started building more “implicit” typing into the parsing engine. This is accomplished by automatically adding `Assertion` and `Coercion` expressions at parse time (they are called “annotations”). The basic rules are:
 
-    // When we expect a number, string, boolean, or array but have a value, wrap it in an assertion.
-    // When we expect a color or formatted string, but have a string or value, wrap it in a coercion.
+* When we expect a number, string, boolean, or array but have a value, wrap it in an assertion.
+* When we expect a color or formatted string, but have a string or value, wrap it in a coercion.
 
 **Constant Folding**
 There’s not much compile-time optimization in expressions, but one thing we do at compile time whenever we parse a sub-expression, we check if it’s “constant” (i.e. it doesn’t depend on any evaluation context). If so, we evaluate the expression, and then replace it with a `Literal` expression containing the result of the evaluation.
 
 ## Evaluation
 
-Evaluation is really pretty simple — you call “evaluate” on the root expression, it recurses, and eventually gives you back either a result or an error. The somewhat tricky part is the provided  `EvaluationContext`, which hooks the expression language up to actual data on the map. It contains:
+Evaluation is really pretty simple — you call `evaluate` on the root expression, it recurses, and eventually gives you back either a result or an error. The somewhat tricky part is the provided  `EvaluationContext`, which hooks the expression language up to actual data on the map. It contains:
 
 - `GlobalProperties`: global map state, like the current zoom level
 - `Feature`: if this expression is being evaluated per-feature, this is the actual data for the feature from the underlying vector-tile
@@ -105,9 +107,9 @@ Evaluation is really pretty simple — you call “evaluate” on the root expre
 
 This is technically outside the expression language, but understanding how style properties are hooked up to expressions is key to understanding how expressions are actually used. `properties.js` has lots of documentation! To start getting oriented:
 
-- `Property` refers to a property in the style specification. e.g. `'``circle-radius``'`
-- `PropertyValue` refers to the right hand-side of a property in the style *sheet*. e.g. `'``circle-radius``'``: 20`. It can be a constant value or an expression.
-- `PossiblyEvaluatedValue` is all about not re-evaluating when you don’t need to. So if you have a “Property” that’s of type “DataDrivenProperty”, it will have a “PossiblyEvaluatedValue”. But for instance if that value is an expression and it’s “feature-constant”, then we can just store the value here and return it in future calls to `possiblyEvaluate` instead of continually re-evaluating the expression.
+- `Property` refers to a property in the style specification. e.g. `'circle-radius'`
+- `PropertyValue` refers to the right hand-side of a property in the style *sheet*. e.g. `'circle-radius': 20`. It can be a constant value or an expression.
+- `PossiblyEvaluatedValue` is all about not re-evaluating when you don’t need to. So if you have a `Property` that’s of type `DataDrivenProperty`, it will have a `PossiblyEvaluatedValue`. But for instance if that value is an expression and it’s “feature-constant”, then we can just store the value here and return it in future calls to `possiblyEvaluate` instead of continually re-evaluating the expression.
 # Adding a New Expression
 
 Adding a new expression is actually pretty easy, as long as you don’t have to modify the type system. If it fits the parsing pattern of `CompoundExpression`, then you can just add it to the CompoundExpression registry, with a custom evaluation function. If not, well let’s see how to implement a “Foo” expression!
