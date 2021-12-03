@@ -31,9 +31,10 @@ Key Mapbox GL concepts from pre-expression days:
 - “**Interpolation**” We support linear, categorical, exponential, and cubic-bezier interpolation functions, both before and after expressions.
 - “**Constant**" vs. “**Zoom-Dependent**” vs. “**Property-Dependent**” vs. “**Zoom-and-Property-Dependent**” Every property falls into one of these categories, both before and after expressions. Typically different code pathways are used for each category, with the most complex/expensive code pathway for zoom-and-property-dependent paint properties. In expression terms, you will see the equivalent **isFeatureConstant** or **isZoomConstant**, and also **CameraExpression** (zoom) **SourceExpression** (property), and **CompositeExpression** (zoom-and-property).
 - “**Paint Property Binders**" These are a complex piece of ~~magic~~ logic that support rendering of property-dependent and zoom-and-property-dependent features within minimal render-time calculation. Hand-wavy, not-quite-accurate explanation: For each “bound” property (for example: `circle-radius`), and for each feature in the layer, there’s an entry recording the value for that feature evaluated at `tileZoom` and also evaluated at `tileZoom + 1`. At render time, an interpolation parameter is calculated based on the current zoom and the interpolation curve, and then passed to the shader.
-  - This approach **doesn’t change** with expressions, which explains this limitation from the [docs](https://docs.mapbox.com/mapbox-gl-js/style-spec/expressions/#camera-expressions): “… in layout or paint properties, `["zoom"]` may appear only as the input to an outer [`interpolate`](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-interpolate) or [`step`](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-step) expression, or such an expression within a [`let`](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-let) expression.”
+  - This approach **doesn’t change** with expressions, which explains this limitation from the [docs](https://docs.mapbox.com/mapbox-gl-js/style-spec/expressions/#camera-expressions):
+     > … in layout or paint properties, `["zoom"]` may appear only as the input to an outer [`interpolate`](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-interpolate) or [`step`](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-step) expression, or such an expression within a [`let`](https://www.mapbox.com/mapbox-gl-js/style-spec/#expressions-let) expression.
   - For more detail, see `program_configuration.js`, specifically the `Binder` interface
-- “**Tokens**” e.g. `{name_en}`. The pre-expression way to refer to per-feature data in vector tiles. Before expressions, these could only be used in specialized contexts (like the `text-field` property). After expressions, tokens are automatically converted into “get” expressions, e.g. `[``"``get``"``,` `"``name_en``"``]`.
+- “**Tokens**” e.g. `{name_en}`. The pre-expression way to refer to per-feature data in vector tiles. Before expressions, these could only be used in specialized contexts (like the `text-field` property). After expressions, tokens are automatically converted into “get” expressions, e.g. `["get", "name_en"]`.
 
 
 # Design Goals
@@ -55,34 +56,37 @@ For each filter or property that uses an expression, we parse the raw JSON using
 
 ## Parsing
 
-The root of the parsing logic is in `parsing_context.js`. You start parsing with a mostly empty context (it contains information such as the expected type of the result, which is used in some automatic coercion logic). The first item in an expression array is the name (or “operator”) of the expression (e.g. `"``concat``"`). The parser looks up the `Expression`  implementation for that operator, and then hands parsing off to the class. Each implementation has its own logic for parsing children: if it accepts arguments that are themselves expressions, it will recurse into the root parsing logic, but with added context (for instance, expected types, bound `"``let``"` variables, etc.).
+The root of the parsing logic is in `parsing_context.js`. You start parsing with a mostly empty context (it contains information such as the expected type of the result, which is used in some automatic coercion logic). The first item in an expression array is the name (or “operator”) of the expression (e.g. `"concat"`). The parser looks up the `Expression`  implementation for that operator, and then hands parsing off to the class. Each implementation has its own logic for parsing children: if it accepts arguments that are themselves expressions, it will recurse into the root parsing logic, but with added context (for instance, expected types, bound `"let"` variables, etc.).
 
 **CompoundExpression**
 Most expressions don’t need any special parsing rules beyond knowing their return type, their argument types, and any argument type overloads. All of these expressions are implemented using `CompoundExpression`. Example (from `definitions/index.js`):
 
+```js
         '^': [
             NumberType,
             [NumberType, NumberType],
             (ctx, [b, e]) => Math.pow(b.evaluate(ctx), e.evaluate(ctx))
         ],
+```
 
 This says `"^"`  is an expression that returns a number, and it expects as arguments two expressions that return numbers (they could be constant expressions). The evaluator evaluates both child expressions, and then applies `Math.pow` to the results. `ctx` is the “evaluation context” getting passed through — a child expression might use it to know the current zoom level, or to look up a feature property, etc.
 
 **Types, Assertions, and Coercions**
 The expression language has parse time and run-time type checking, based on this set of types:
-
-    export type Type =
-        NullTypeT |
-        NumberTypeT |
-        StringTypeT |
-        BooleanTypeT |
-        ColorTypeT |
-        ObjectTypeT |
-        ValueTypeT |
-        ArrayType |
-        ErrorTypeT |
-        CollatorTypeT |
-        FormattedTypeT
+```js
+export type Type =
+    NullTypeT |
+    NumberTypeT |
+    StringTypeT |
+    BooleanTypeT |
+    ColorTypeT |
+    ObjectTypeT |
+    ValueTypeT |
+    ArrayType |
+    ErrorTypeT |
+    CollatorTypeT |
+    FormattedTypeT
+```
 
 An **assertion** is a type of expression that allows you to give a return type to something that doesn’t have a type. So for instance `["get", "feature_property"]` returns the generic `ValueType`, but if you want to pass it to an expression that requires a string argument, you can use an assertion: `["string", ["get", "feature_property"]]`. Assertions throw an evaluation-time error if the types don’t match during evaluation.
 
@@ -105,7 +109,7 @@ Evaluation is really pretty simple — you call `evaluate` on the root expressio
 - `FeatureState`: Global “feature state” index, if necessary for this expression
 ## Property, PropertyValue, and PossiblyEvaluatedValue, oh my…
 
-This is technically outside the expression language, but understanding how style properties are hooked up to expressions is key to understanding how expressions are actually used. `properties.js` has lots of documentation! To start getting oriented:
+This is technically outside the expression language, but understanding how style properties are hooked up to expressions is key to understanding how expressions are actually used. [`properties.js`](https://github.com/mapbox/mapbox-gl-js/blob/main/src/style/properties.js) has lots of documentation! To start getting oriented:
 
 - `Property` refers to a property in the style specification. e.g. `'circle-radius'`
 - `PropertyValue` refers to the right hand-side of a property in the style *sheet*. e.g. `'circle-radius': 20`. It can be a constant value or an expression.
@@ -116,17 +120,22 @@ Adding a new expression is actually pretty easy, as long as you don’t have to 
 
 Register the operator in `definitions/index.js`:
 
+```js
     const expressions: ExpressionRegistry = {
         ...,
         'foo', FooExpression
       };
+```
 
 Create an implementation file at `definitions/foo.js`:
 
+```js
     export default class FooExpression implements Expression
+```
 
 Implement static `parse` logic that’s used to create instances of the expression:
 
+```js
     static parse(args: Array<mixed>, context: ParsingContext) {
         // Here's where you enforce syntax -- if type checking fails, you pass
         // the error back up the chain with context.error
@@ -139,34 +148,43 @@ Implement static `parse` logic that’s used to create instances of the expressi
         const child = (args[1]: any);
         return new FooExpression(child);
     }
+```
 
 Implement the `evaluate` method:
 
+```js
     evaluate(ctx: EvaluationContext) {
         // We don't use the context, but pass it through to our child
         return "bar" + this.child.evaluate(ctx);
     }
+```
 
 Implement the `eachChild` method — this is necessary for various algorithms that traverse the expression tree:
 
+```js
     eachChild(fn: (Expression) => void) {
         fn(this.child);
     }
+```
 
-Implement the `possibleOutputs` method — this is used to do a simple type of static analysis for expressions that have a finite number of possible outputs (for instance, if the top-level expression is a `"``match``"`  expression with three literal outputs, the only possible outputs are those three, no matter what goes on in the sub-expressions. Some properties are required to have a defined set of possible outputs (for instance `text-font`), because we need to be able to fetch them ahead of evaluation time. If your expression depends on external state, it could very easily have an infinite number of potential outputs, in which case simply return `[undefined]`.
+Implement the `possibleOutputs` method — this is used to do a simple type of static analysis for expressions that have a finite number of possible outputs (for instance, if the top-level expression is a `"match"`  expression with three literal outputs, the only possible outputs are those three, no matter what goes on in the sub-expressions. Some properties are required to have a defined set of possible outputs (for instance `text-font`), because we need to be able to fetch them ahead of evaluation time. If your expression depends on external state, it could very easily have an infinite number of potential outputs, in which case simply return `[undefined]`.
 
+```js
     possibleOutputs() {
         // Cop-out!
         return [undefined];
     }
+```
 
 Finally, implement the `serialize` method — this is basically the inverse of the `parse` method. The serialized result may not look identical to the original input that created an expression (because of changes like constant folding), but when evaluated it should give the same result (and in fact our test harness asserts that):
 
+```js
     serialize() {
         return ["foo", this.child.serialize()];
     }
+```
 
-You’re done! Although you should head straight over to `test/integration/expression-tests`, find an expression that’s similar to yours, copy its tests, and modify them to fit yours. An expression test has an:
+You’re done! Although you should head straight over to [`test/integration/expression-tests`](https://github.com/mapbox/mapbox-gl-js/tree/main/test/integration/expression-tests), find an expression that’s similar to yours, copy its tests, and modify them to fit yours. An expression test has an:
 
 - “expression”: of course
 - “inputs”: array of Feature/GlobalProperties pairs
