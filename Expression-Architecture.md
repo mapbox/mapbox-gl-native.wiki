@@ -1,3 +1,5 @@
+A slightly revised version of this document is maintained by the GL-JS team [here](https://github.com/mapbox/gl-js-team/blob/master/architecture/concepts/expression-architecture.md).
+
 # Expression Architecture
 This document is meant to be an introduction to working with “expressions” in the Mapbox GL codebase. It uses gl-js examples, but the gl-native implementation is usually closely analogous (with a few layers of templating on top). I wasn’t very involved in the original design discussions, so this is mostly a distillation of what I’ve learned in the process of extending the expression language with the “collator” and “format” types. In my experience, the expression language itself is not as hard to understand as its embedding within the rest of the map.
 
